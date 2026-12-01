@@ -1,0 +1,13 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+TourismAPI/Logs/
+TourismAPI/App_Data/
+TourismAPI/wwwroot/uploads/
+appsettings.Production.json
+*.bak
+TourismPortal/node_modules/
+TourismPortal/dist/
+TourismPortal/.angular/

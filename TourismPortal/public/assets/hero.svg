@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d3f5e"/>
+      <stop offset=".38" stop-color="#c76b4a"/>
+      <stop offset=".62" stop-color="#f2a65a"/>
+      <stop offset="1" stop-color="#ffd89a"/>
+    </linearGradient>
+    <radialGradient id="sun" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#fff4d6"/>
+      <stop offset=".45" stop-color="#ffe0a3" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#ffcf7a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="river" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffcf8a" stop-opacity=".2"/>
+      <stop offset=".6" stop-color="#ffe2ad" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#ffcf8a" stop-opacity=".25"/>
+    </linearGradient>
+    <linearGradient id="field" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f6b4c"/>
+      <stop offset="1" stop-color="#123b2c"/>
+    </linearGradient>
+    <linearGradient id="stupa" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#fff7ea"/>
+      <stop offset="1" stop-color="#e9d3b4"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd877"/>
+      <stop offset="1" stop-color="#c98a1c"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1600" height="900" fill="url(#sky)"/>
+  <circle cx="1160" cy="430" r="260" fill="url(#sun)"/>
+  <circle cx="1160" cy="430" r="78" fill="#fff1cf"/>
+
+  <!-- clouds -->
+  <g fill="#ffe6c4" opacity=".35">
+    <ellipse cx="380" cy="230" rx="170" ry="16"/>
+    <ellipse cx="470" cy="250" rx="120" ry="10"/>
+    <ellipse cx="1380" cy="190" rx="150" ry="13"/>
+    <ellipse cx="900" cy="300" rx="110" ry="8"/>
+  </g>
+
+  <!-- birds -->
+  <g fill="none" stroke="#3b2a3a" stroke-width="3" stroke-linecap="round" opacity=".7">
+    <path d="M820 250q12-12 24 0q12-12 24 0"/>
+    <path d="M880 285q9-9 18 0q9-9 18 0"/>
+    <path d="M770 300q8-8 16 0q8-8 16 0"/>
+  </g>
+
+  <!-- distant hills (Chure range) -->
+  <path d="M0 560 C160 480 300 520 420 470 S700 430 860 500 S1150 440 1320 480 S1520 470 1600 450 V900 H0z" fill="#8a5a6b" opacity=".55"/>
+  <path d="M0 600 C200 540 360 580 540 540 S880 520 1040 570 S1380 520 1600 560 V900 H0z" fill="#5e4560" opacity=".7"/>
+
+  <!-- tree line -->
+  <g fill="#2a3d3a">
+    <path d="M0 640 q30-40 60 0 q25-55 55 0 q30-35 60 0 q28-60 62 0 q30-42 64 0 q26-30 52 0 q34-58 70 0 q30-40 60 0 q24-36 50 0 q30-50 62 0 q28-34 58 0 q32-46 66 0 q26-30 54 0 q30-52 64 0 q28-38 58 0 q30-44 62 0 q26-30 54 0 q34-56 70 0 q30-40 62 0 q28-36 58 0 q30-48 64 0 q26-32 54 0 q32-50 66 0 q28-38 60 0 q30-46 62 0 q26-30 54 0 V700 H0z"/>
+  </g>
+
+  <!-- stupa on mound -->
+  <path d="M960 690 C1020 600 1300 600 1360 690z" fill="#365a3f"/>
+  <g transform="translate(1160 0)">
+    <rect x="-150" y="640" width="300" height="22" rx="4" fill="#d9c09d"/>
+    <rect x="-130" y="622" width="260" height="22" rx="4" fill="#ead7b9"/>
+    <path d="M-110 624 C-110 540 -60 500 0 500 S110 540 110 624z" fill="url(#stupa)"/>
+    <rect x="-34" y="482" width="68" height="22" rx="3" fill="#f2e2c6"/>
+    <g fill="#3a2a22"><rect x="-22" y="488" width="8" height="10" rx="2"/><rect x="14" y="488" width="8" height="10" rx="2"/></g>
+    <path d="M-26 482 L0 380 L26 482z" fill="url(#gold)"/>
+    <g stroke="#b47a14" stroke-width="2" opacity=".6"><path d="M-19 455H19M-15 435H15M-11 415H11M-7 397H7"/></g>
+    <path d="M-30 484 h60" stroke="#c98a1c" stroke-width="5"/>
+    <path d="M0 380 L0 352" stroke="#c98a1c" stroke-width="4"/>
+    <circle cx="0" cy="348" r="7" fill="#ffd877"/>
+    <!-- prayer flags -->
+    <path d="M0 365 Q-140 420 -270 600" fill="none" stroke="#6b4b3b" stroke-width="1.5"/>
+    <path d="M0 365 Q140 420 270 600" fill="none" stroke="#6b4b3b" stroke-width="1.5"/>
+    <g>
+      <path d="M-40 384l-14 4 4 16 14-4z" fill="#2563eb"/><path d="M-76 400l-14 5 5 15 14-5z" fill="#f8fafc"/>
+      <path d="M-112 420l-13 6 6 15 13-6z" fill="#dc2626"/><path d="M-146 444l-13 7 7 14 13-7z" fill="#16a34a"/>
+      <path d="M-178 472l-12 8 8 13 12-8z" fill="#facc15"/><path d="M-206 504l-12 8 8 13 12-8z" fill="#2563eb"/>
+      <path d="M-232 540l-11 9 9 12 11-9z" fill="#f8fafc"/>
+      <path d="M40 384l14 4-4 16-14-4z" fill="#facc15"/><path d="M76 400l14 5-5 15-14-5z" fill="#16a34a"/>
+      <path d="M112 420l13 6-6 15-13-6z" fill="#dc2626"/><path d="M146 444l13 7-7 14-13-7z" fill="#f8fafc"/>
+      <path d="M178 472l12 8-8 13-12-8z" fill="#2563eb"/><path d="M206 504l12 8-8 13-12-8z" fill="#facc15"/>
+      <path d="M232 540l11 9-9 12-11-9z" fill="#16a34a"/>
+    </g>
+  </g>
+
+  <!-- fields & river -->
+  <path d="M0 690 H1600 V900 H0z" fill="url(#field)"/>
+  <path d="M0 760 C300 720 620 800 900 760 S1400 720 1600 750 V790 C1400 762 1180 800 900 800 S300 760 0 800z" fill="url(#river)"/>
+  <g stroke="#3f7f5c" stroke-width="2" opacity=".5">
+    <path d="M0 720 C400 705 1200 705 1600 720"/>
+    <path d="M0 830 C400 815 1200 815 1600 832"/>
+    <path d="M0 865 C400 852 1200 852 1600 868"/>
+  </g>
+
+  <!-- palms / foreground trees -->
+  <g fill="#0f2a20">
+    <rect x="128" y="560" width="10" height="170" rx="4"/>
+    <path d="M133 560c-40-10-80 5-100 30 35-14 70-16 100-30zM133 560c40-12 82 0 104 24-38-10-72-12-104-24zM133 560c-20-30-56-46-88-44 30 12 56 24 88 44zM133 560c18-32 52-50 86-50-28 14-54 28-86 50z"/>
+    <rect x="1488" y="590" width="9" height="150" rx="4"/>
+    <path d="M1492 590c-36-9-72 4-90 27 31-12 63-14 90-27zM1492 590c36-11 74 0 94 21-34-9-65-11-94-21zM1492 590c-18-27-50-41-79-40 27 11 50 22 79 40zM1492 590c16-29 47-45 77-45-25 13-49 25-77 45z"/>
+  </g>
+  <rect y="880" width="1600" height="20" fill="#0d2a1f"/>
+</svg>

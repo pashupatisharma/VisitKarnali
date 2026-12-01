@@ -1,0 +1,38 @@
+@host = http://localhost:5276
+
+### Login (copy accessToken into @token)
+POST {{host}}/api/login
+Content-Type: application/json
+
+{ "username": "superadmin", "password": "<your password>" }
+
+###
+@token = paste-access-token-here
+
+### Public: destinations
+GET {{host}}/api/tourism/destination?category=Religious&page=1&pageSize=12
+
+### Public: destination detail
+GET {{host}}/api/tourism/detail/1
+
+### Public: homestays available for dates
+GET {{host}}/api/homestay/list?guests=2&checkIn=2026-12-20&checkOut=2026-12-22
+
+### Public: create booking
+POST {{host}}/api/booking/create
+Content-Type: application/json
+
+{ "roomId": 1, "guestName": "Guest", "contact": "9800000000", "numberOfGuests": 2, "checkIn": "2026-12-20", "checkOut": "2026-12-22" }
+
+### Public: gallery / events
+GET {{host}}/api/gallery
+###
+GET {{host}}/api/event
+
+### Admin dashboard
+GET {{host}}/api/dashboard
+Authorization: Bearer {{token}}
+
+### Monthly tourism report as CSV
+GET {{host}}/api/reports/monthly-tourism?year=2026&format=csv
+Authorization: Bearer {{token}}
