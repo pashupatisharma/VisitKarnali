@@ -36,7 +36,8 @@ public class ComplaintService(
     ICurrentUser currentUser,
     IFileStorageService files,
     INotificationService notifications,
-    IEmailQueue email) : IComplaintService
+    IEmailQueue email,
+    ILogger<ComplaintService> logger) : IComplaintService
 {
     public async Task<ComplaintSubmittedResponse> SubmitAsync(ComplaintRequest r, CancellationToken ct = default)
     {
@@ -69,6 +70,9 @@ public class ComplaintService(
         await notifications.NotifyPermissionHoldersAsync(Permissions.ManageComplaints, "New complaint",
             $"{c.TrackingNumber}: {c.Title}", NotificationType.Complaint, "/admin/complaints", ct);
         await db.SaveChangesAsync(ct);
+        // Citizen name, phone and description are personal data and are intentionally not logged
+        logger.LogInformation("Complaint {TrackingNumber} submitted (category {Category}, attachment: {HasAttachment}, user {UserId})",
+            c.TrackingNumber, c.Category, attachment != null, currentUser.UserId);
 
         email.Enqueue(c.Email, $"Complaint registered – {c.TrackingNumber}", EmailTemplates.ComplaintStatus(c));
         return new ComplaintSubmittedResponse(c.TrackingNumber, c.Status,
@@ -77,16 +81,25 @@ public class ComplaintService(
 
     public async Task<ComplaintDto> TrackAsync(string trackingNumber, string phone, CancellationToken ct = default)
     {
-        var c = await LoadAsync(x => x.TrackingNumber == trackingNumber.Trim() && x.Phone == phone.Trim(), ct)
-                ?? throw new NotFoundException("Complaint", trackingNumber);
+        var c = await LoadAsync(x => x.TrackingNumber == trackingNumber.Trim() && x.Phone == phone.Trim(), ct);
+        if (c == null)
+        {
+            // Repeated misses from one IP can indicate someone guessing tracking numbers / phone numbers
+            logger.LogWarning("Complaint tracking failed for {TrackingNumber} from {Ip}", trackingNumber.Trim(), currentUser.IpAddress);
+            throw new NotFoundException("Complaint", trackingNumber);
+        }
         return ToDto(c, publicView: true);
     }
 
     /// <summary>Citizen rates the resolution after closure (step f).</summary>
     public async Task FeedbackAsync(ComplaintFeedbackRequest r, CancellationToken ct = default)
     {
-        var c = await db.Complaints.FirstOrDefaultAsync(x => x.TrackingNumber == r.TrackingNumber.Trim() && x.Phone == r.Phone.Trim(), ct)
-                ?? throw new NotFoundException("Complaint", r.TrackingNumber);
+        var c = await db.Complaints.FirstOrDefaultAsync(x => x.TrackingNumber == r.TrackingNumber.Trim() && x.Phone == r.Phone.Trim(), ct);
+        if (c == null)
+        {
+            logger.LogWarning("Complaint feedback failed for {TrackingNumber} from {Ip}", r.TrackingNumber.Trim(), currentUser.IpAddress);
+            throw new NotFoundException("Complaint", r.TrackingNumber);
+        }
         if (c.Status is not (ComplaintStatus.Closed or ComplaintStatus.Resolved))
             throw new AppException("Feedback can be given once the complaint is resolved or closed.");
         if (c.FeedbackRating.HasValue) throw new ConflictException("Feedback has already been submitted.");
@@ -94,6 +107,7 @@ public class ComplaintService(
         c.FeedbackComment = r.Comment;
         c.FeedbackAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Feedback received for complaint {TrackingNumber}: rating {Rating}", c.TrackingNumber, r.Rating);
     }
 
     public async Task<PagedResult<ComplaintDto>> ListMineAsync(PageQuery q, CancellationToken ct = default)
@@ -161,6 +175,8 @@ public class ComplaintService(
         c.AssignedAt = DateTime.UtcNow;
         Transition(c, ComplaintStatus.Assigned, r.Remarks ?? $"Assigned to {r.Department} department.");
         await SaveAndNotifyCitizenAsync(c, ct);
+        logger.LogInformation("Complaint {TrackingNumber} assigned to department {Department}, officer {OfficerId}",
+            c.TrackingNumber, r.Department, r.AssignedToUserId);
         return ToDto(c, false);
     }
 
@@ -173,10 +189,15 @@ public class ComplaintService(
         c.Status = ComplaintStatus.InProgress;
         c.Updates.Add(new ComplaintUpdate
         {
-            Status = ComplaintStatus.InProgress, Remarks = r.Remarks, IsPublic = r.IsPublic,
-            UpdatedBy = currentUser.UserId, UpdatedByName = currentUser.Username
+            Status = ComplaintStatus.InProgress,
+            Remarks = r.Remarks,
+            IsPublic = r.IsPublic,
+            UpdatedBy = currentUser.UserId,
+            UpdatedByName = currentUser.Username
         });
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Progress recorded on complaint {TrackingNumber} by user {UserId} (public: {IsPublic})",
+            c.TrackingNumber, currentUser.UserId, r.IsPublic);
         return ToDto(c, false);
     }
 
@@ -209,7 +230,12 @@ public class ComplaintService(
     {
         var c = await db.Complaints.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Complaint", id);
         var path = files.GetPhysicalPath(c.AttachmentPath ?? "");
-        if (path == null || !File.Exists(path)) throw new NotFoundException("Attachment", id);
+        if (path == null || !File.Exists(path))
+        {
+            logger.LogWarning("Attachment file missing for complaint {TrackingNumber} (id {ComplaintId})", c.TrackingNumber, id);
+            throw new NotFoundException("Attachment", id);
+        }
+        logger.LogInformation("Complaint {TrackingNumber} attachment downloaded by user {UserId}", c.TrackingNumber, currentUser.UserId);
         return (path, $"{c.TrackingNumber}{Path.GetExtension(path)}");
     }
 
@@ -220,7 +246,10 @@ public class ComplaintService(
         c.Status = status;
         c.Updates.Add(new ComplaintUpdate
         {
-            Status = status, Remarks = remarks, UpdatedBy = currentUser.UserId, UpdatedByName = currentUser.Username
+            Status = status,
+            Remarks = remarks,
+            UpdatedBy = currentUser.UserId,
+            UpdatedByName = currentUser.Username
         });
     }
 
@@ -229,6 +258,9 @@ public class ComplaintService(
         if (c.CitizenUserId is int citizenId)
             notifications.Notify(citizenId, $"Complaint {c.TrackingNumber}: {c.Status}", c.Title, NotificationType.Complaint, $"/complaints/{c.TrackingNumber}");
         await db.SaveChangesAsync(ct);
+        // Central status-change log: covers review, assign, resolve and close
+        logger.LogInformation("Complaint {TrackingNumber} is now {Status} (updated by user {UserId})",
+            c.TrackingNumber, c.Status, currentUser.UserId);
         email.Enqueue(c.Email, $"Complaint {c.TrackingNumber}: {c.Status}", EmailTemplates.ComplaintStatus(c));
     }
 
@@ -243,7 +275,10 @@ public class ComplaintService(
 
     private static PagedResult<ComplaintDto> Map(PagedResult<Complaint> page, bool publicView) => new()
     {
-        Items = page.Items.Select(c => ToDto(c, publicView)).ToList(), Page = page.Page, PageSize = page.PageSize, TotalCount = page.TotalCount
+        Items = page.Items.Select(c => ToDto(c, publicView)).ToList(),
+        Page = page.Page,
+        PageSize = page.PageSize,
+        TotalCount = page.TotalCount
     };
 
     private static ComplaintDto ToDto(Complaint c, bool publicView) => new(

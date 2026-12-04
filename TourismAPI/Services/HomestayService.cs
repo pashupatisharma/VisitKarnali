@@ -35,7 +35,8 @@ public class HomestayService(
     ICurrentUser currentUser,
     IHtmlSanitizerService sanitizer,
     INotificationService notifications,
-    IEmailQueue email) : IHomestayService
+    IEmailQueue email,
+    ILogger<HomestayService> logger) : IHomestayService
 {
     /// <summary>Booking statuses that occupy a room (dates are "locked").</summary>
     public static readonly BookingStatus[] BlockingStatuses = [BookingStatus.Confirmed, BookingStatus.CheckedIn];
@@ -94,7 +95,9 @@ public class HomestayService(
         var page = await projected.ToPagedAsync(q, ct);
         return new PagedResult<HomestayListItem>
         {
-            Page = page.Page, PageSize = page.PageSize, TotalCount = page.TotalCount,
+            Page = page.Page,
+            PageSize = page.PageSize,
+            TotalCount = page.TotalCount,
             Items = page.Items.Select(x => ToListItem(x.h, x.MinPrice, x.RoomCount, x.MaxCapacity)).ToList()
         };
     }
@@ -114,7 +117,9 @@ public class HomestayService(
             .ToPagedAsync(q, ct);
         return new PagedResult<HomestayListItem>
         {
-            Page = page.Page, PageSize = page.PageSize, TotalCount = page.TotalCount,
+            Page = page.Page,
+            PageSize = page.PageSize,
+            TotalCount = page.TotalCount,
             Items = page.Items.Select(x => ToListItem(x.h, x.MinPrice, x.RoomCount, x.MaxCapacity)).ToList()
         };
     }
@@ -145,7 +150,11 @@ public class HomestayService(
     {
         var isStaff = currentUser.HasPermission(Permissions.ManageHomestays);
         var isOwner = currentUser.IsInRole(Roles.HomestayOwner);
-        if (!isStaff && !isOwner) throw new ForbiddenException("Only homestay owners or municipality staff can register homestays.");
+        if (!isStaff && !isOwner)
+        {
+            logger.LogWarning("User {UserId} tried to register a homestay without permission", currentUser.UserId);
+            throw new ForbiddenException("Only homestay owners or municipality staff can register homestays.");
+        }
 
         var h = new Homestay
         {
@@ -156,6 +165,8 @@ public class HomestayService(
         if (!isStaff) h.OwnerUserId = currentUser.UserId;
         db.Homestays.Add(h);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Homestay {HomestayId} '{PropertyName}' registered by user {UserId} (staff: {IsStaff}); pending approval",
+            h.Id, h.PropertyName, currentUser.UserId, isStaff);
 
         await notifications.NotifyPermissionHoldersAsync(Permissions.ApproveHomestays, "New homestay awaiting verification",
             $"'{h.PropertyName}' by {h.OwnerName} was registered and needs verification.", NotificationType.Homestay, $"/admin/homestays/{h.Id}", ct);
@@ -170,13 +181,17 @@ public class HomestayService(
         await MapAsync(req, h, isStaff, ct);
 
         // A rejected listing that the owner corrects goes back for verification
+        var resubmitted = false;
         if (!isStaff && h.Status == HomestayStatus.Rejected)
         {
             h.Status = HomestayStatus.PendingApproval;
+            resubmitted = true;
             await notifications.NotifyPermissionHoldersAsync(Permissions.ApproveHomestays, "Homestay resubmitted",
                 $"'{h.PropertyName}' was corrected and resubmitted for verification.", NotificationType.Homestay, $"/admin/homestays/{h.Id}", ct);
         }
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Homestay {HomestayId} updated by user {UserId}{Resubmitted}",
+            h.Id, currentUser.UserId, resubmitted ? " and resubmitted for verification" : "");
         await db.Entry(h).Collection(x => x.Rooms).LoadAsync(ct);
         await db.Entry(h).Collection(x => x.Media).LoadAsync(ct);
         return await ToDetailAsync(h, true, ct);
@@ -191,6 +206,7 @@ public class HomestayService(
         if (req.Status is HomestayStatus.Rejected or HomestayStatus.Suspended && string.IsNullOrWhiteSpace(req.Remarks))
             throw new ValidationException(nameof(req.Remarks), "Remarks are required when rejecting or suspending.");
 
+        var previousStatus = h.Status;
         h.Status = req.Status;
         h.VerificationRemarks = req.Remarks;
         if (req.Status == HomestayStatus.Approved)
@@ -209,6 +225,8 @@ public class HomestayService(
             notifications.Notify(ownerId, $"Homestay {req.Status}", message, NotificationType.Homestay, $"/owner/homestays/{h.Id}");
         email.Enqueue(h.Email, $"Homestay listing {req.Status}", EmailTemplates.Wrap($"Homestay {req.Status}", $"<p>{System.Net.WebUtility.HtmlEncode(message)}</p>"));
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Homestay {HomestayId} status changed {PreviousStatus} -> {Status} by user {UserId}",
+            h.Id, previousStatus, req.Status, currentUser.UserId);
     }
 
     public async Task DeleteAsync(int id, CancellationToken ct = default)
@@ -216,9 +234,14 @@ public class HomestayService(
         var h = await LoadForManagementAsync(id, Permissions.ManageHomestays, ct);
         var hasActive = await db.Bookings.AnyAsync(b => b.HomestayId == id &&
             (b.BookingStatus == BookingStatus.Pending || BlockingStatuses.Contains(b.BookingStatus)) && b.CheckOut >= DateOnly.FromDateTime(DateTime.UtcNow), ct);
-        if (hasActive) throw new ConflictException("The homestay has active or upcoming bookings and cannot be deleted. Suspend it instead.");
+        if (hasActive)
+        {
+            logger.LogWarning("Delete of homestay {HomestayId} blocked: active or upcoming bookings (user {UserId})", id, currentUser.UserId);
+            throw new ConflictException("The homestay has active or upcoming bookings and cannot be deleted. Suspend it instead.");
+        }
         db.Homestays.Remove(h);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Homestay {HomestayId} deleted by user {UserId}", id, currentUser.UserId);
     }
 
     // ---------------- Rooms ----------------
@@ -235,6 +258,7 @@ public class HomestayService(
     {
         await LoadForManagementAsync(homestayId, Permissions.ManageHomestays, ct);
         Room room;
+        var isNew = roomId is null;
         if (roomId is int rid)
         {
             room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == rid && r.HomestayId == homestayId, ct) ?? throw new NotFoundException("Room", rid);
@@ -253,6 +277,8 @@ public class HomestayService(
         room.Image = req.Image;
         room.Status = req.Status;
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Room {RoomId} {Action} in homestay {HomestayId} by user {UserId}",
+            room.Id, isNew ? "created" : "updated", homestayId, currentUser.UserId);
         return ToRoomDto(room);
     }
 
@@ -263,9 +289,13 @@ public class HomestayService(
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         if (await db.Bookings.AnyAsync(b => b.RoomId == roomId && b.CheckOut >= today &&
                 (b.BookingStatus == BookingStatus.Pending || BlockingStatuses.Contains(b.BookingStatus)), ct))
+        {
+            logger.LogWarning("Delete of room {RoomId} blocked: upcoming bookings (user {UserId})", roomId, currentUser.UserId);
             throw new ConflictException("The room has upcoming bookings. Mark it unavailable instead.");
+        }
         db.Rooms.Remove(room);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Room {RoomId} deleted from homestay {HomestayId} by user {UserId}", roomId, homestayId, currentUser.UserId);
     }
 
     /// <summary>Availability calendar data for each room.</summary>
@@ -299,7 +329,10 @@ public class HomestayService(
         var h = await db.Homestays.FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Homestay", id);
         var isOwner = h.OwnerUserId != null && h.OwnerUserId == currentUser.UserId;
         if (!isOwner && !currentUser.HasPermission(staffPermission))
+        {
+            logger.LogWarning("User {UserId} tried to manage homestay {HomestayId} without permission", currentUser.UserId, id);
             throw new ForbiddenException("You can only manage your own homestay.");
+        }
         return h;
     }
 

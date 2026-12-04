@@ -26,7 +26,12 @@ public interface ICmsService
 }
 
 /// <summary>Content Management (Module 8): news, notices, articles, blogs, pages, downloads and site settings.</summary>
-public class CmsService(TourismDbContext db, IHtmlSanitizerService sanitizer, IFileStorageService files, ICurrentUser currentUser) : ICmsService
+public class CmsService(
+    TourismDbContext db,
+    IHtmlSanitizerService sanitizer,
+    IFileStorageService files,
+    ICurrentUser currentUser,
+    ILogger<CmsService> logger) : ICmsService
 {
     public async Task<PagedResult<PostListItem>> ListAsync(PostQuery q, bool publicOnly, CancellationToken ct = default)
     {
@@ -102,6 +107,9 @@ public class CmsService(TourismDbContext db, IHtmlSanitizerService sanitizer, IF
         p.Status = status;
 
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Post {PostId} ({PostType}) {Action} by user {UserId} (status {Status}{Downgraded})",
+            p.Id, p.PostType, id is null ? "created" : "updated", currentUser.UserId, p.Status,
+            r.Status != status ? $", requested {r.Status} but approval permission is required" : "");
         return ToDetail(p);
     }
 
@@ -110,6 +118,7 @@ public class CmsService(TourismDbContext db, IHtmlSanitizerService sanitizer, IF
         var p = await db.ContentPosts.FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Post", id);
         db.ContentPosts.Remove(p);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Post {PostId} deleted by user {UserId}", id, currentUser.UserId);
     }
 
     // ---------------- Downloads ----------------
@@ -141,6 +150,8 @@ public class CmsService(TourismDbContext db, IHtmlSanitizerService sanitizer, IF
         };
         db.DownloadFiles.Add(d);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Download {DownloadId} uploaded by user {UserId} ({ContentType}, {SizeKb:N0} KB, published: {IsPublished})",
+            d.Id, currentUser.UserId, d.ContentType, d.FileSize / 1024.0, d.IsPublished);
         return new DownloadDto(d.Id, d.Title, d.TitleNepali, d.Category, $"/api/downloads/{d.Id}/file", d.OriginalFileName, d.ContentType, d.FileSize, 0, d.IsPublished, d.CreatedAt);
     }
 
@@ -150,8 +161,13 @@ public class CmsService(TourismDbContext db, IHtmlSanitizerService sanitizer, IF
         var d = await db.DownloadFiles.FirstOrDefaultAsync(x => x.Id == id && (x.IsPublished || isStaff), ct)
                 ?? throw new NotFoundException("Download", id);
         var path = files.GetPhysicalPath(d.FilePath);
-        if (path == null || !File.Exists(path)) throw new NotFoundException("File", id);
+        if (path == null || !File.Exists(path))
+        {
+            logger.LogError("Download {DownloadId} is registered but its file is missing on disk", id);
+            throw new NotFoundException("File", id);
+        }
         await db.DownloadFiles.Where(x => x.Id == id).ExecuteUpdateAsync(s => s.SetProperty(x => x.DownloadCount, x => x.DownloadCount + 1), ct);
+        logger.LogDebug("Download {DownloadId} served", id);
         return (path, d.ContentType, d.OriginalFileName);
     }
 
@@ -161,6 +177,7 @@ public class CmsService(TourismDbContext db, IHtmlSanitizerService sanitizer, IF
         db.DownloadFiles.Remove(d);
         await db.SaveChangesAsync(ct);
         files.Delete(d.FilePath);
+        logger.LogInformation("Download {DownloadId} deleted by user {UserId}", id, currentUser.UserId);
     }
 
     // ---------------- Settings ----------------
@@ -180,6 +197,8 @@ public class CmsService(TourismDbContext db, IHtmlSanitizerService sanitizer, IF
         if (unknown.Count > 0) throw new ValidationException("Values", $"Unknown setting key(s): {string.Join(", ", unknown)}");
         foreach (var (k, v) in values) existing[k].Value = v;
         await db.SaveChangesAsync(ct);
+        // Only the keys are logged – setting values can be contact details or other sensitive data
+        logger.LogInformation("Site settings updated by user {UserId}: {Keys}", currentUser.UserId, string.Join(", ", keys));
     }
 
     private static PostDetail ToDetail(ContentPost p) => new(p.Id, p.PostType, p.Title, p.TitleNepali, p.Slug, p.Summary, p.Body, p.BodyNepali,

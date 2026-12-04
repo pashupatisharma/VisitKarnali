@@ -27,7 +27,8 @@ public class DestinationService(
     ICurrentUser currentUser,
     IHtmlSanitizerService sanitizer,
     INotificationService notifications,
-    IConfiguration config) : IDestinationService
+    IConfiguration config,
+    ILogger<DestinationService> logger) : IDestinationService
 {
     private IRepository<TourismDestination> Repo => uow.Repo<TourismDestination>();
 
@@ -87,6 +88,8 @@ public class DestinationService(
         d.Status = req.SubmitForApproval ? ContentStatus.PendingApproval : ContentStatus.Draft;
         Repo.Add(d);
         await uow.SaveChangesAsync(ct);
+        logger.LogInformation("Destination {DestinationId} '{Name}' created by user {UserId} with status {Status}",
+            d.Id, d.NameEnglish, currentUser.UserId, d.Status);
         if (d.Status == ContentStatus.PendingApproval) await NotifyApproversAsync(d, ct);
         return await ToDetailAsync(d, ct);
     }
@@ -95,6 +98,7 @@ public class DestinationService(
     {
         var d = await Repo.Query().Include(x => x.Media).FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Destination", id);
         var canApprove = currentUser.HasPermission(Permissions.ApproveContent);
+        var previousStatus = d.Status;
         Map(req, d);
 
         // Edits by non-approvers to published content go back through review
@@ -104,6 +108,8 @@ public class DestinationService(
             d.Status = ContentStatus.PendingApproval;
 
         await uow.SaveChangesAsync(ct);
+        logger.LogInformation("Destination {DestinationId} updated by user {UserId} (status {PreviousStatus} -> {Status})",
+            id, currentUser.UserId, previousStatus, d.Status);
         if (d.Status == ContentStatus.PendingApproval) await NotifyApproversAsync(d, ct);
         return await ToDetailAsync(d, ct);
     }
@@ -115,13 +121,18 @@ public class DestinationService(
             throw new AppException($"A destination in status '{d.Status}' cannot be submitted.");
         d.Status = ContentStatus.PendingApproval;
         await uow.SaveChangesAsync(ct);
+        logger.LogInformation("Destination {DestinationId} submitted for approval by user {UserId}", id, currentUser.UserId);
         await NotifyApproversAsync(d, ct);
     }
 
     public async Task ReviewAsync(int id, ReviewDecisionRequest req, CancellationToken ct = default)
     {
         var d = await Repo.GetByIdAsync(id, ct) ?? throw new NotFoundException("Destination", id);
-        if (d.Status is ContentStatus.Published && req.Approve) return;
+        if (d.Status is ContentStatus.Published && req.Approve)
+        {
+            logger.LogInformation("Destination {DestinationId} is already published; approve request by user {UserId} ignored", id, currentUser.UserId);
+            return;
+        }
         if (!req.Approve && string.IsNullOrWhiteSpace(req.Remarks))
             throw new ValidationException(nameof(req.Remarks), "Remarks are required when rejecting.");
 
@@ -137,6 +148,7 @@ public class DestinationService(
                 $"'{d.NameEnglish}' was {(req.Approve ? "approved and published" : "rejected")}. {req.Remarks}", NotificationType.Info,
                 $"/admin/destinations/{d.Id}");
         await uow.SaveChangesAsync(ct);
+        logger.LogInformation("Destination {DestinationId} {Decision} by user {UserId}", id, req.Approve ? "approved and published" : "rejected", currentUser.UserId);
     }
 
     public async Task ArchiveAsync(int id, CancellationToken ct = default)
@@ -144,6 +156,7 @@ public class DestinationService(
         var d = await Repo.GetByIdAsync(id, ct) ?? throw new NotFoundException("Destination", id);
         d.Status = ContentStatus.Archived;
         await uow.SaveChangesAsync(ct);
+        logger.LogInformation("Destination {DestinationId} archived by user {UserId}", id, currentUser.UserId);
     }
 
     public async Task DeleteAsync(int id, CancellationToken ct = default)
@@ -151,6 +164,7 @@ public class DestinationService(
         var d = await Repo.GetByIdAsync(id, ct) ?? throw new NotFoundException("Destination", id);
         Repo.Remove(d);
         await uow.SaveChangesAsync(ct);
+        logger.LogInformation("Destination {DestinationId} deleted by user {UserId}", id, currentUser.UserId);
     }
 
     // ------------------------------------------------------------------

@@ -29,7 +29,7 @@ public interface ITourismInfoService
     Task DeleteEmergencyContactAsync(int id, CancellationToken ct = default);
 }
 
-public class TourismInfoService(IUnitOfWork uow, IHtmlSanitizerService sanitizer) : ITourismInfoService
+public class TourismInfoService(IUnitOfWork uow, IHtmlSanitizerService sanitizer, ILogger<TourismInfoService> logger) : ITourismInfoService
 {
     // ---------------- Packages ----------------
     public async Task<PagedResult<PackageDto>> ListPackagesAsync(PackageQuery q, bool publicOnly, CancellationToken ct = default)
@@ -44,7 +44,10 @@ public class TourismInfoService(IUnitOfWork uow, IHtmlSanitizerService sanitizer
         var page = await query.OrderByDescending(p => p.IsFeatured).ThenBy(p => p.TitleEnglish).ToPagedAsync(q, ct);
         return new PagedResult<PackageDto>
         {
-            Items = page.Items.Select(ToDto).ToList(), Page = page.Page, PageSize = page.PageSize, TotalCount = page.TotalCount
+            Items = page.Items.Select(ToDto).ToList(),
+            Page = page.Page,
+            PageSize = page.PageSize,
+            TotalCount = page.TotalCount
         };
     }
 
@@ -82,6 +85,7 @@ public class TourismInfoService(IUnitOfWork uow, IHtmlSanitizerService sanitizer
         p.IsFeatured = r.IsFeatured;
         p.Status = r.Status;
         await uow.SaveChangesAsync(ct);
+        logger.LogInformation("Package {PackageId} {Action} (status {Status})", p.Id, id is null ? "created" : "updated", p.Status);
         return ToDto(p);
     }
 
@@ -116,6 +120,7 @@ public class TourismInfoService(IUnitOfWork uow, IHtmlSanitizerService sanitizer
         p.DisplayOrder = r.DisplayOrder;
         p.Status = r.Status;
         await uow.SaveChangesAsync(ct);
+        logger.LogInformation("Local product {ProductId} {Action} (type {Type})", p.Id, id is null ? "created" : "updated", p.Type);
         return new LocalProductDto(p.Id, p.Type, p.NameEnglish, p.NameNepali, p.Description, p.DescriptionNepali, p.WhereToFind, p.Image, p.DisplayOrder, p.Status);
     }
 
@@ -144,6 +149,7 @@ public class TourismInfoService(IUnitOfWork uow, IHtmlSanitizerService sanitizer
         t.DisplayOrder = r.DisplayOrder;
         t.IsActive = r.IsActive;
         await uow.SaveChangesAsync(ct);
+        logger.LogInformation("Transport info {TransportId} {Action} (mode {Mode})", t.Id, id is null ? "created" : "updated", t.Mode);
         return new TransportDto(t.Id, t.Mode, t.Title, t.Route, t.Description, t.Schedule, t.Fare, t.ContactNo, t.DisplayOrder, t.IsActive);
     }
 
@@ -171,6 +177,8 @@ public class TourismInfoService(IUnitOfWork uow, IHtmlSanitizerService sanitizer
         e.DisplayOrder = r.DisplayOrder;
         e.IsActive = r.IsActive;
         await uow.SaveChangesAsync(ct);
+        // Phone numbers are intentionally not logged
+        logger.LogInformation("Emergency contact {ContactId} {Action} (category {Category})", e.Id, id is null ? "created" : "updated", e.Category);
         return new EmergencyContactDto(e.Id, e.Category, e.Name, e.NameNepali, e.Phone, e.AlternatePhone, e.Address, e.DisplayOrder, e.IsActive);
     }
 
@@ -192,5 +200,8 @@ public class TourismInfoService(IUnitOfWork uow, IHtmlSanitizerService sanitizer
         var entity = await repo.GetByIdAsync(id, ct) ?? throw new NotFoundException(name, id);
         repo.Remove(entity);
         await uow.SaveChangesAsync(ct);
+        logger.LogInformation("{Entity} {EntityId} deleted", name, id);
     }
 }
+
+

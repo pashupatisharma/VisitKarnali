@@ -19,7 +19,12 @@ public interface IInquiryService
 }
 
 /// <summary>Inquiry Management (Module 4): tourist inquiry → reply system → e-mail notification.</summary>
-public class InquiryService(TourismDbContext db, ICurrentUser currentUser, INotificationService notifications, IEmailQueue email) : IInquiryService
+public class InquiryService(
+    TourismDbContext db,
+    ICurrentUser currentUser,
+    INotificationService notifications,
+    IEmailQueue email,
+    ILogger<InquiryService> logger) : IInquiryService
 {
     public async Task<int> SubmitAsync(InquiryRequest r, CancellationToken ct = default)
     {
@@ -49,6 +54,9 @@ public class InquiryService(TourismDbContext db, ICurrentUser currentUser, INoti
         await notifications.NotifyPermissionHoldersAsync(Permissions.ManageInquiries, "New tourist inquiry",
             $"{inquiry.Name}: {inquiry.Subject}", NotificationType.Inquiry, "/admin/inquiries", ct);
         await db.SaveChangesAsync(ct);
+        // Name, email and message are personal data and are intentionally not logged
+        logger.LogInformation("Inquiry {InquiryId} submitted (homestay {HomestayId}, destination {DestinationId}) from {Ip}",
+            inquiry.Id, r.HomestayId, r.DestinationId, currentUser.IpAddress);
 
         email.Enqueue(inquiry.Email, "We received your inquiry",
             EmailTemplates.Wrap("Thank you for contacting us", $"<p>Dear {System.Net.WebUtility.HtmlEncode(inquiry.Name)},</p><p>We have received your inquiry “{System.Net.WebUtility.HtmlEncode(inquiry.Subject)}” and will respond shortly.</p>"));
@@ -73,21 +81,34 @@ public class InquiryService(TourismDbContext db, ICurrentUser currentUser, INoti
 
     public async Task<InquiryDto> ReplyAsync(int id, InquiryReplyRequest r, CancellationToken ct = default)
     {
-        var i = await Scope(db.Inquiries).FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Inquiry", id);
+        var i = await Scope(db.Inquiries).FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (i == null)
+        {
+            // Either it doesn't exist or the caller isn't allowed to see it – the response is the same 404
+            logger.LogWarning("Reply to inquiry {InquiryId} failed: not found or not accessible to user {UserId}", id, currentUser.UserId);
+            throw new NotFoundException("Inquiry", id);
+        }
         i.Reply = r.Reply.Trim();
         i.RepliedBy = currentUser.UserId;
         i.RepliedAt = DateTime.UtcNow;
         i.Status = r.CloseAfterReply ? InquiryStatus.Closed : InquiryStatus.Replied;
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Inquiry {InquiryId} replied to by user {UserId}; status {Status}", i.Id, currentUser.UserId, i.Status);
         email.Enqueue(i.Email, $"Re: {i.Subject}", EmailTemplates.InquiryReply(i));
         return await GetAsync(id, ct);
     }
 
     public async Task CloseAsync(int id, CancellationToken ct = default)
     {
-        var i = await Scope(db.Inquiries).FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Inquiry", id);
+        var i = await Scope(db.Inquiries).FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (i == null)
+        {
+            logger.LogWarning("Close of inquiry {InquiryId} failed: not found or not accessible to user {UserId}", id, currentUser.UserId);
+            throw new NotFoundException("Inquiry", id);
+        }
         i.Status = InquiryStatus.Closed;
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Inquiry {InquiryId} closed by user {UserId}", i.Id, currentUser.UserId);
     }
 
     /// <summary>Staff see all inquiries; homestay owners only those about their homestays.</summary>

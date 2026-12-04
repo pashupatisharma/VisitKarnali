@@ -27,11 +27,22 @@ try
 {
     var builder = WebApplication.CreateBuilder(args);
 
-    // ---------------- Logging (log monitoring – Chapter 15) ----------------
-    builder.Host.UseSerilog((ctx, services, cfg) => cfg
-        .ReadFrom.Configuration(ctx.Configuration)
-        .ReadFrom.Services(services)
-        .Enrich.FromLogContext());
+    // ---------------- Logging (Serilog: Console + File) ----------------
+    builder.Host.UseSerilog((context, services, configuration) =>
+    {
+        configuration
+            .ReadFrom.Configuration(context.Configuration)
+            .ReadFrom.Services(services)
+            .Enrich.FromLogContext()
+            .WriteTo.Console()
+            .WriteTo.File(
+                path: "Logs/log-.txt",
+                rollingInterval: RollingInterval.Day,
+                retainedFileCountLimit: 30,
+                shared: true,
+                outputTemplate:
+                    "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {Message:lj}{NewLine}{Exception}");
+    });
 
     // ---------------- Options ----------------
     builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection(JwtSettings.Section));
@@ -163,7 +174,14 @@ try
 
     // ---------------- Pipeline ----------------
     app.UseMiddleware<ExceptionHandlingMiddleware>();
-    app.UseSerilogRequestLogging();
+    app.UseSerilogRequestLogging(o =>
+    {
+        o.EnrichDiagnosticContext = (diag, ctx) =>
+        {
+            diag.Set("UserId", ctx.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value);
+            diag.Set("ClientIp", ctx.Connection.RemoteIpAddress?.ToString());
+        };
+    });
     app.UseMiddleware<SecurityHeadersMiddleware>();
     if (!app.Environment.IsDevelopment()) app.UseHsts();
     app.UseHttpsRedirection();

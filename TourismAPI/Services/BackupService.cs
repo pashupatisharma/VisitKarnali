@@ -57,19 +57,25 @@ public class BackupService(TourismDbContext db, IOptions<BackupSettings> options
 
         var fileName = $"{dbName}_{kind.ToString().ToUpperInvariant()}_{DateTime.Now:yyyyMMdd_HHmmss}.bak";
         var path = Path.Combine(_s.Directory, fileName);
-        var options = kind == BackupKind.Differential ? "DIFFERENTIAL, CHECKSUM, INIT" : "CHECKSUM, INIT";
+        // Renamed from "options" so it no longer shadows the constructor parameter
+        var backupOptions = kind == BackupKind.Differential ? "DIFFERENTIAL, CHECKSUM, INIT" : "CHECKSUM, INIT";
         var quotedDb = "[" + dbName.Replace("]", "]]") + "]";
+
+        logger.LogInformation("Starting {Kind} backup of database {Database}", kind, dbName);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
 
         // BACKUP cannot run inside a transaction; the database name is quoted and the path is parameterised
         db.Database.SetCommandTimeout(TimeSpan.FromMinutes(30));
 #pragma warning disable EF1002 // identifier is bracket-quoted; values are parameterised
-        await db.Database.ExecuteSqlRawAsync($"BACKUP DATABASE {quotedDb} TO DISK = {{0}} WITH {options}, NAME = {{1}}", [path, $"Tourism {kind} backup"], ct);
+        await db.Database.ExecuteSqlRawAsync($"BACKUP DATABASE {quotedDb} TO DISK = {{0}} WITH {backupOptions}, NAME = {{1}}", [path, $"Tourism {kind} backup"], ct);
 #pragma warning restore EF1002
         await db.Database.ExecuteSqlRawAsync("RESTORE VERIFYONLY FROM DISK = {0} WITH CHECKSUM", [path], ct);
 
-        logger.LogInformation("{Kind} backup written to {Path}", kind, path);
         var info = new FileInfo(path);
-        return new BackupFileInfo(fileName, kind, info.Exists ? info.Length : 0, DateTime.UtcNow);
+        var size = info.Exists ? info.Length : 0;
+        logger.LogInformation("{Kind} backup written and verified: {Path} ({SizeMb:N1} MB) in {Seconds:N1}s",
+            kind, path, size / 1048576.0, sw.Elapsed.TotalSeconds);
+        return new BackupFileInfo(fileName, kind, size, DateTime.UtcNow);
     }
 
     public IReadOnlyList<BackupFileInfo> ListBackups()
@@ -102,6 +108,7 @@ public class BackupService(TourismDbContext db, IOptions<BackupSettings> options
                 {
                     File.Delete(Path.Combine(_s.Directory, b.FileName));
                     removed++;
+                    logger.LogInformation("Deleted expired {Kind} backup {File}", b.Kind, b.FileName);
                 }
                 catch (IOException ex) { logger.LogWarning(ex, "Could not delete old backup {File}", b.FileName); }
             }
@@ -131,14 +138,18 @@ public class BackupHostedService(IServiceScopeFactory scopeFactory, IOptions<Bac
             var now = DateTime.Now;
             var next = now.Date.Add(time.ToTimeSpan());
             if (next <= now) next = next.AddDays(1);
+            logger.LogInformation("Next scheduled backup at {Next:yyyy-MM-dd HH:mm}", next);
             await Task.Delay(next - now, stoppingToken);
 
             try
             {
                 using var scope = scopeFactory.CreateScope();
                 var svc = scope.ServiceProvider.GetRequiredService<IBackupService>();
-                await svc.RunBackupAsync(svc.DetermineScheduledKind(DateTime.Now), stoppingToken);
-                svc.ApplyRetention();
+                var kind = svc.DetermineScheduledKind(DateTime.Now);
+                logger.LogInformation("Scheduled backup starting: {Kind}", kind);
+                await svc.RunBackupAsync(kind, stoppingToken);
+                var removed = svc.ApplyRetention();
+                logger.LogInformation("Scheduled backup finished; {Removed} old backup file(s) removed", removed);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

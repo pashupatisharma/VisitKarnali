@@ -52,6 +52,7 @@ public class EmailService(IOptions<EmailSettings> options, TourismDbContext db, 
                 await client.SendAsync(message, ct);
                 await client.DisconnectAsync(true, ct);
                 log.Sent = true;
+                logger.LogInformation("Email sent to {To}: {Subject}", to, subject);
             }
             else
             {

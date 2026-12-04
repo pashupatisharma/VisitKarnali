@@ -32,7 +32,8 @@ public class BookingService(
     ICurrentUser currentUser,
     INotificationService notifications,
     IEmailQueue email,
-    IConfiguration config) : IBookingService
+    IConfiguration config,
+    ILogger<BookingService> logger) : IBookingService
 {
     private int MaxNights => config.GetValue("Booking:MaxNights", 30);
     private int MaxAdvanceDays => config.GetValue("Booking:MaxAdvanceDays", 365);
@@ -50,18 +51,31 @@ public class BookingService(
         var room = await db.Rooms.Include(r => r.Homestay).FirstOrDefaultAsync(r => r.Id == req.RoomId, ct)
                    ?? throw new NotFoundException("Room", req.RoomId);
         if (room.Homestay.Status != HomestayStatus.Approved || room.Homestay.IsDeleted)
+        {
+            logger.LogInformation("Booking rejected: homestay {HomestayId} is not accepting bookings (room {RoomId})", room.HomestayId, room.Id);
             throw new AppException("This homestay is not currently accepting bookings.");
+        }
         if (room.Status != RoomStatus.Available)
+        {
+            logger.LogInformation("Booking rejected: room {RoomId} is not available", room.Id);
             throw new AppException("This room is not available for booking.");
+        }
         if (req.NumberOfGuests > room.Capacity)
             throw new ValidationException(nameof(req.NumberOfGuests), $"This room accommodates at most {room.Capacity} guest(s).");
         if (await HasConflictAsync(room.Id, req.CheckIn, req.CheckOut, null, ct))
+        {
+            logger.LogInformation("Booking rejected: room {RoomId} already booked for {CheckIn} to {CheckOut}", room.Id, req.CheckIn, req.CheckOut);
             throw new ConflictException("The room is already booked for some of the selected dates.");
+        }
 
         // Prevent request flooding of a single room from the same contact
         var duplicate = await db.Bookings.AnyAsync(b => b.RoomId == room.Id && b.Contact == req.Contact.Trim() &&
             b.BookingStatus == BookingStatus.Pending && b.CheckIn == req.CheckIn && b.CheckOut == req.CheckOut, ct);
-        if (duplicate) throw new ConflictException("You already have a pending request for this room and these dates.");
+        if (duplicate)
+        {
+            logger.LogWarning("Duplicate pending booking request blocked for room {RoomId} from {Ip}", room.Id, currentUser.IpAddress);
+            throw new ConflictException("You already have a pending request for this room and these dates.");
+        }
 
         var nights = req.CheckOut.DayNumber - req.CheckIn.DayNumber;
         var booking = new Booking
@@ -90,6 +104,9 @@ public class BookingService(
                 $"{booking.GuestName} requested {room.RoomName} from {booking.CheckIn:yyyy-MM-dd} to {booking.CheckOut:yyyy-MM-dd}.",
                 NotificationType.Booking, "/owner/bookings");
         await db.SaveChangesAsync(ct);
+        logger.LogInformation(
+            "Booking {BookingNumber} (id {BookingId}) created for room {RoomId} at homestay {HomestayId}, {CheckIn} to {CheckOut}, {Nights} night(s), total {TotalAmount}",
+            booking.BookingNumber, booking.Id, room.Id, room.HomestayId, booking.CheckIn, booking.CheckOut, nights, booking.TotalAmount);
 
         email.Enqueue(booking.Email, $"Booking request {booking.BookingNumber} received", EmailTemplates.BookingReceived(booking, room.Homestay.PropertyName));
         email.Enqueue(room.Homestay.Email, $"New booking request {booking.BookingNumber}", EmailTemplates.NewBookingForOwner(booking, room.Homestay.PropertyName));
@@ -109,7 +126,11 @@ public class BookingService(
     {
         var b = await db.Bookings.AsNoTracking().FirstOrDefaultAsync(x => x.BookingNumber == bookingNumber, ct);
         if (b == null || !CryptoEquals(b.AccessCode, accessCode))
+        {
+            // Never log the access code itself – only the booking number and caller IP
+            logger.LogWarning("Booking lookup failed for {BookingNumber} from {Ip}", bookingNumber, currentUser.IpAddress);
             throw new NotFoundException("Booking", bookingNumber);
+        }
         return await ProjectAsync(x => x.Id == b.Id, ct);
     }
 
@@ -145,7 +166,10 @@ public class BookingService(
             if (b.CheckIn < DateOnly.FromDateTime(DateTime.UtcNow))
                 throw new AppException("The check-in date has already passed.");
             if (await HasConflictAsync(b.RoomId, b.CheckIn, b.CheckOut, b.Id, ct))
+            {
+                logger.LogWarning("Booking {BookingNumber} could not be confirmed: room {RoomId} already confirmed for overlapping dates", b.BookingNumber, b.RoomId);
                 throw new ConflictException("The room has already been confirmed for overlapping dates.");
+            }
             b.BookingStatus = BookingStatus.Confirmed;
 
             // Dates are now locked: decline other pending requests that overlap
@@ -171,6 +195,8 @@ public class BookingService(
         foreach (var x in autoRejected.Prepend(b)) NotifyGuest(x);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        logger.LogInformation("Booking {BookingNumber} {Decision} by user {UserId}; {AutoRejectedCount} overlapping request(s) auto-rejected",
+            b.BookingNumber, b.BookingStatus, currentUser.UserId, autoRejected.Count);
 
         foreach (var x in autoRejected.Prepend(b))
             email.Enqueue(x.Email, $"Booking {x.BookingNumber} {x.BookingStatus}", EmailTemplates.BookingStatusChanged(x, x.Homestay.PropertyName));
@@ -189,7 +215,12 @@ public class BookingService(
         var isGuest = (b.TouristUserId != null && b.TouristUserId == currentUser.UserId) ||
                       (!string.IsNullOrEmpty(req.AccessCode) && CryptoEquals(b.AccessCode, req.AccessCode));
         var isManager = IsOwner(b) || currentUser.HasPermission(Permissions.ManageBookings);
-        if (!isGuest && !isManager) throw new NotFoundException("Booking", idOrNumber);
+        if (!isGuest && !isManager)
+        {
+            logger.LogWarning("Unauthorized cancel attempt on booking {BookingNumber} from {Ip} (user {UserId})",
+                b.BookingNumber, currentUser.IpAddress, currentUser.UserId);
+            throw new NotFoundException("Booking", idOrNumber);
+        }
 
         if (b.BookingStatus is not (BookingStatus.Pending or BookingStatus.Confirmed))
             throw new AppException($"A booking with status '{b.BookingStatus}' cannot be cancelled.");
@@ -206,6 +237,8 @@ public class BookingService(
             notifications.Notify(ownerId, "Booking cancelled", $"{b.GuestName} cancelled booking {b.BookingNumber}.", NotificationType.Booking, "/owner/bookings");
         else NotifyGuest(b);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Booking {BookingNumber} cancelled by {CancelledBy} (user {UserId})",
+            b.BookingNumber, isGuest ? "guest" : "owner/staff", currentUser.UserId);
 
         email.Enqueue(b.Email, $"Booking {b.BookingNumber} cancelled", EmailTemplates.BookingStatusChanged(b, b.Homestay.PropertyName));
         if (isGuest) email.Enqueue(b.Homestay.Email, $"Booking {b.BookingNumber} cancelled", EmailTemplates.BookingStatusChanged(b, b.Homestay.PropertyName));
@@ -224,6 +257,7 @@ public class BookingService(
         b.BookingStatus = BookingStatus.CheckedIn;
         b.CheckedInAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Booking {BookingNumber} checked in by user {UserId}", b.BookingNumber, currentUser.UserId);
         return await ProjectAsync(x => x.Id == id, ct);
     }
 
@@ -238,6 +272,7 @@ public class BookingService(
         if (b.TouristUserId is int touristId)
             notifications.Notify(touristId, "How was your stay?", $"Please rate your stay at {b.Homestay.PropertyName}.", NotificationType.Review, $"/bookings/{b.BookingNumber}/review");
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Booking {BookingNumber} completed by user {UserId}", b.BookingNumber, currentUser.UserId);
         email.Enqueue(b.Email, "Thank you for staying with us – leave a review",
             EmailTemplates.Wrap("Thank you!", $"<p>Dear {System.Net.WebUtility.HtmlEncode(b.GuestName)},</p><p>We hope you enjoyed your stay at {System.Net.WebUtility.HtmlEncode(b.Homestay.PropertyName)}. Please share your experience by rating your stay using booking number <b>{b.BookingNumber}</b>.</p>"));
         return await ProjectAsync(x => x.Id == id, ct);
@@ -247,10 +282,14 @@ public class BookingService(
     public async Task<BookingDto> UpdatePaymentAsync(int id, PaymentUpdateRequest req, CancellationToken ct = default)
     {
         var b = await LoadForManagementAsync(id, ct);
+        var previousStatus = b.PaymentStatus;
         b.PaymentStatus = req.PaymentStatus;
         b.PaymentMethod = req.PaymentMethod;
         b.PaymentReference = req.PaymentReference;
         await db.SaveChangesAsync(ct);
+        // PaymentReference is intentionally not logged
+        logger.LogInformation("Payment updated for booking {BookingNumber}: {PreviousStatus} -> {PaymentStatus} via {PaymentMethod} by user {UserId}",
+            b.BookingNumber, previousStatus, b.PaymentStatus, b.PaymentMethod, currentUser.UserId);
         return await ProjectAsync(x => x.Id == id, ct);
     }
 
@@ -268,7 +307,10 @@ public class BookingService(
     {
         var b = await db.Bookings.Include(x => x.Homestay).FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Booking", id);
         if (!IsOwner(b) && !currentUser.HasPermission(Permissions.ManageBookings))
+        {
+            logger.LogWarning("User {UserId} tried to manage booking {BookingId} without permission", currentUser.UserId, id);
             throw new ForbiddenException("Only the homestay owner or authorised staff can manage this booking.");
+        }
         return b;
     }
 
@@ -278,6 +320,7 @@ public class BookingService(
     {
         if (b.TouristUserId != null && b.TouristUserId == currentUser.UserId) return;
         if (IsOwner(b) || currentUser.HasPermission(Permissions.ManageBookings)) return;
+        logger.LogWarning("User {UserId} tried to view booking {BookingId} without permission", currentUser.UserId, b.Id);
         throw new NotFoundException("Booking", b.Id);
     }
 

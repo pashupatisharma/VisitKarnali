@@ -26,7 +26,12 @@ public interface IEventService
 }
 
 /// <summary>Event Management (Module 6): events, festivals, promotions, banners.</summary>
-public class EventService(TourismDbContext db, ICurrentUser currentUser, IHtmlSanitizerService sanitizer, IEmailQueue email) : IEventService
+public class EventService(
+    TourismDbContext db,
+    ICurrentUser currentUser,
+    IHtmlSanitizerService sanitizer,
+    IEmailQueue email,
+    ILogger<EventService> logger) : IEventService
 {
     public static readonly Expression<Func<Event, EventListItem>> ListProjection = e => new EventListItem(
         e.Id, e.EventName, e.EventNameNepali, e.Slug, e.EventType, e.StartDate, e.EndDate, e.Venue, e.Image, e.IsFeatured, e.Status);
@@ -111,6 +116,9 @@ public class EventService(TourismDbContext db, ICurrentUser currentUser, IHtmlSa
             ? ContentStatus.PendingApproval
             : r.Status;
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Event {EventId} {Action} by user {UserId} (status {Status}{Downgraded})",
+            e.Id, id is null ? "created" : "updated", currentUser.UserId, e.Status,
+            r.Status != e.Status ? $", requested {r.Status} but approval permission is required" : "");
         await db.Entry(e).Reference(x => x.Destination).LoadAsync(ct);
         return await ToDetailAsync(e, ct);
     }
@@ -120,6 +128,7 @@ public class EventService(TourismDbContext db, ICurrentUser currentUser, IHtmlSa
         var e = await db.Events.FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Event", id);
         db.Events.Remove(e);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Event {EventId} deleted by user {UserId}", id, currentUser.UserId);
     }
 
     public async Task RegisterAsync(int eventId, EventRegistrationRequest r, CancellationToken ct = default)
@@ -131,10 +140,17 @@ public class EventService(TourismDbContext db, ICurrentUser currentUser, IHtmlSa
         if (e.MaxParticipants is int max)
         {
             var registered = await db.EventParticipants.Where(p => p.EventId == eventId).SumAsync(p => (int?)p.NumberOfPeople, ct) ?? 0;
-            if (registered + r.NumberOfPeople > max) throw new ConflictException("Sorry, the event is fully booked.");
+            if (registered + r.NumberOfPeople > max)
+            {
+                logger.LogInformation("Registration for event {EventId} rejected: fully booked ({Registered}/{Max})", eventId, registered, max);
+                throw new ConflictException("Sorry, the event is fully booked.");
+            }
         }
         if (await db.EventParticipants.AnyAsync(p => p.EventId == eventId && p.Phone == r.Phone.Trim(), ct))
+        {
+            logger.LogInformation("Duplicate registration for event {EventId} blocked from {Ip}", eventId, currentUser.IpAddress);
             throw new ConflictException("This phone number is already registered for the event.");
+        }
 
         db.EventParticipants.Add(new EventParticipant
         {
@@ -147,6 +163,8 @@ public class EventService(TourismDbContext db, ICurrentUser currentUser, IHtmlSa
             Country = r.Country
         });
         await db.SaveChangesAsync(ct);
+        // Participant name, phone and email are personal data and are intentionally not logged
+        logger.LogInformation("Registration received for event {EventId}: {People} person(s)", eventId, r.NumberOfPeople);
         email.Enqueue(r.Email, $"Registration confirmed: {e.EventName}",
             EmailTemplates.Wrap("Event registration", $"<p>Dear {System.Net.WebUtility.HtmlEncode(r.Name)},</p><p>You are registered for <b>{System.Net.WebUtility.HtmlEncode(e.EventName)}</b> on {e.StartDate:yyyy-MM-dd}.</p>"));
     }
@@ -187,6 +205,7 @@ public class EventService(TourismDbContext db, ICurrentUser currentUser, IHtmlSa
         b.EndDate = r.EndDate;
         b.IsActive = r.IsActive;
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Banner {BannerId} {Action} by user {UserId} (active: {IsActive})", b.Id, id is null ? "created" : "updated", currentUser.UserId, b.IsActive);
         return new BannerDto(b.Id, b.Title, b.TitleNepali, b.Subtitle, b.Image, b.LinkUrl, b.ButtonText, b.DisplayOrder, b.StartDate, b.EndDate, b.IsActive);
     }
 
@@ -195,6 +214,7 @@ public class EventService(TourismDbContext db, ICurrentUser currentUser, IHtmlSa
         var b = await db.Banners.FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Banner", id);
         db.Banners.Remove(b);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Banner {BannerId} deleted by user {UserId}", id, currentUser.UserId);
     }
 
     private async Task<EventDetail> ToDetailAsync(Event e, CancellationToken ct)

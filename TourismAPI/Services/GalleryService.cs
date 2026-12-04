@@ -24,7 +24,11 @@ public interface IGalleryService
 }
 
 /// <summary>Gallery Management (Module 7): photo/video upload, albums, thumbnails.</summary>
-public class GalleryService(TourismDbContext db, IFileStorageService files, ICurrentUser currentUser) : IGalleryService
+public class GalleryService(
+    TourismDbContext db,
+    IFileStorageService files,
+    ICurrentUser currentUser,
+    ILogger<GalleryService> logger) : IGalleryService
 {
     public static MediaDto ToMediaDto(GalleryItem m) => new(m.Id, m.FileType, m.FilePath, m.ThumbnailPath, m.VideoUrl, m.Caption, m.CaptionNepali);
 
@@ -86,6 +90,8 @@ public class GalleryService(TourismDbContext db, IFileStorageService files, ICur
 
         db.GalleryItems.Add(item);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Gallery item {ItemId} ({FileType}, {SizeKb:N0} KB, source: {Source}) uploaded by user {UserId} (album {AlbumId}, homestay {HomestayId})",
+            item.Id, item.FileType, (item.FileSize) / 1024.0, r.File != null ? "file" : "video-url", currentUser.UserId, item.AlbumId, item.HomestayId);
         return ToDto(item);
     }
 
@@ -99,6 +105,7 @@ public class GalleryService(TourismDbContext db, IFileStorageService files, ICur
         item.IsPublished = r.IsPublished;
         item.AlbumId = r.AlbumId;
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Gallery item {ItemId} updated by user {UserId} (published: {IsPublished})", id, currentUser.UserId, r.IsPublished);
         return ToDto(item);
     }
 
@@ -110,6 +117,7 @@ public class GalleryService(TourismDbContext db, IFileStorageService files, ICur
         await db.SaveChangesAsync(ct);
         files.Delete(item.FilePath);
         files.Delete(item.ThumbnailPath);
+        logger.LogInformation("Gallery item {ItemId} deleted by user {UserId}", id, currentUser.UserId);
     }
 
     public async Task<IReadOnlyList<AlbumDto>> ListAlbumsAsync(bool publicOnly, CancellationToken ct = default)
@@ -137,6 +145,7 @@ public class GalleryService(TourismDbContext db, IFileStorageService files, ICur
         a.DisplayOrder = r.DisplayOrder;
         a.IsPublished = r.IsPublished;
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Album {AlbumId} {Action} by user {UserId}", a.Id, id is null ? "created" : "updated", currentUser.UserId);
         return (await ListAlbumsAsync(false, ct)).First(x => x.Id == a.Id);
     }
 
@@ -147,12 +156,15 @@ public class GalleryService(TourismDbContext db, IFileStorageService files, ICur
         await db.GalleryItems.Where(i => i.AlbumId == id).ExecuteUpdateAsync(s => s.SetProperty(i => i.AlbumId, (int?)null), ct);
         db.GalleryAlbums.Remove(a);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Album {AlbumId} deleted by user {UserId}; its items were kept in the general gallery", id, currentUser.UserId);
     }
 
     /// <summary>Generic image upload for cover images, banners, rich-text editors, etc.</summary>
     public async Task<UploadResult> UploadImageAsync(IFormFile file, string folder, CancellationToken ct = default)
     {
         var stored = await files.SaveAsync(file, FileCategory.Image, folder, createThumbnail: true, ct);
+        logger.LogInformation("Image uploaded to folder {Folder} by user {UserId} ({SizeKb:N0} KB, {ContentType})",
+            folder, currentUser.UserId, stored.Size / 1024.0, stored.ContentType);
         return new UploadResult(stored.Url, stored.ThumbnailUrl, stored.OriginalName, stored.ContentType, stored.Size);
     }
 
@@ -165,6 +177,7 @@ public class GalleryService(TourismDbContext db, IFileStorageService files, ICur
         if (homestayId is int hid && currentUser.UserId is int uid &&
             await db.Homestays.AnyAsync(h => h.Id == hid && h.OwnerUserId == uid, ct))
             return;
+        logger.LogWarning("User {UserId} tried to manage gallery media without permission (homestay {HomestayId})", currentUser.UserId, homestayId);
         throw new ForbiddenException("You can only manage media of your own homestay.");
     }
 

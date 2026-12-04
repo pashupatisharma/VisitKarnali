@@ -10,17 +10,30 @@ public interface IEmailQueue
     void Enqueue(string? to, string subject, string htmlBody);
 }
 
-public class EmailQueue : IEmailQueue
+public class EmailQueue(ILogger<EmailQueue> logger) : IEmailQueue
 {
+    private const int Capacity = 1000;
+
     private readonly Channel<EmailMessage> _channel = Channel.CreateBounded<EmailMessage>(
-        new BoundedChannelOptions(1000) { FullMode = BoundedChannelFullMode.DropOldest });
+        new BoundedChannelOptions(Capacity) { FullMode = BoundedChannelFullMode.DropOldest });
 
     public ChannelReader<EmailMessage> Reader => _channel.Reader;
 
     public void Enqueue(string? to, string subject, string htmlBody)
     {
-        if (string.IsNullOrWhiteSpace(to)) return;
+        if (string.IsNullOrWhiteSpace(to))
+        {
+            // Common and harmless (guest e-mail is optional), so Debug only
+            logger.LogDebug("Email not queued (no recipient): {Subject}", subject);
+            return;
+        }
+
+        // With DropOldest a full queue silently discards the oldest message – make that visible
+        if (_channel.Reader.CanCount && _channel.Reader.Count >= Capacity)
+            logger.LogWarning("Email queue is full ({Capacity}); the oldest queued message will be dropped", Capacity);
+
         _channel.Writer.TryWrite(new EmailMessage(to.Trim(), subject, htmlBody));
+        logger.LogDebug("Email queued to {To}: {Subject}", to.Trim(), subject);
     }
 }
 
@@ -29,18 +42,27 @@ public class EmailBackgroundService(EmailQueue queue, IServiceScopeFactory scope
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await foreach (var msg in queue.Reader.ReadAllAsync(stoppingToken))
+        logger.LogInformation("Email background worker started");
+        try
         {
-            try
+            await foreach (var msg in queue.Reader.ReadAllAsync(stoppingToken))
             {
-                using var scope = scopeFactory.CreateScope();
-                var sender = scope.ServiceProvider.GetRequiredService<IEmailService>();
-                await sender.SendAsync(msg.To, msg.Subject, msg.HtmlBody, stoppingToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger.LogError(ex, "Email worker failed for {To}", msg.To);
+                try
+                {
+                    using var scope = scopeFactory.CreateScope();
+                    var sender = scope.ServiceProvider.GetRequiredService<IEmailService>();
+                    await sender.SendAsync(msg.To, msg.Subject, msg.HtmlBody, stoppingToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogError(ex, "Email worker failed for {To}: {Subject}", msg.To, msg.Subject);
+                }
             }
         }
+        catch (OperationCanceledException)
+        {
+            // Normal during application shutdown
+        }
+        logger.LogInformation("Email background worker stopped");
     }
 }

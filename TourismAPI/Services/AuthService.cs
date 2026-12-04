@@ -52,12 +52,14 @@ public class AuthService(
             // Equalise timing so usernames cannot be enumerated
             hasher.Verify(req.Password, DummyHash);
             await RecordLoginAsync(null, login, false, "Unknown user", ct);
+            logger.LogWarning("Login failed: unknown user from {Ip}", currentUser.IpAddress);
             throw new AppException(InvalidCredentials, 401);
         }
 
         if (user.LockoutEndUtc > DateTime.UtcNow)
         {
             await RecordLoginAsync(user.Id, login, false, "Locked out", ct);
+            logger.LogWarning("Login blocked: user {UserId} is locked out", user.Id);
             var minutes = Math.Ceiling((user.LockoutEndUtc.Value - DateTime.UtcNow).TotalMinutes);
             throw new AppException($"Account is temporarily locked due to repeated failed logins. Try again in {minutes} minute(s).", 423);
         }
@@ -72,12 +74,14 @@ public class AuthService(
                 logger.LogWarning("User {Username} locked out after repeated failed logins from {Ip}", user.Username, currentUser.IpAddress);
             }
             await RecordLoginAsync(user.Id, login, false, "Wrong password", ct);
+            logger.LogWarning("Login failed: wrong password for user {UserId} from {Ip}", user.Id, currentUser.IpAddress);
             throw new AppException(InvalidCredentials, 401);
         }
 
         if (!user.IsActive)
         {
             await RecordLoginAsync(user.Id, login, false, "Inactive account", ct);
+            logger.LogWarning("Login blocked: inactive account {UserId}", user.Id);
             throw new AppException("Your account is deactivated. Please contact the municipality.", 403);
         }
 
@@ -85,7 +89,10 @@ public class AuthService(
         user.LockoutEndUtc = null;
         user.LastLoginAt = DateTime.UtcNow;
         await RecordLoginAsync(user.Id, login, true, null, saveNow: false, ct: ct);
-        return await IssueTokensAsync(user, ct);
+
+        var response = await IssueTokensAsync(user, ct);
+        logger.LogInformation("User {UserId} logged in from {Ip}", user.Id, currentUser.IpAddress);
+        return response;
     }
 
     public async Task<AuthResponse> RegisterAsync(RegisterRequest req, CancellationToken ct = default)
@@ -117,6 +124,7 @@ public class AuthService(
         };
         db.Users.Add(user);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("New user registered: {UserId} as {Role}", user.Id, role.Name);
 
         email.Enqueue(user.Email, "Welcome to Visit Karnali",
             EmailTemplates.Wrap("Welcome", $"<p>Dear {System.Net.WebUtility.HtmlEncode(user.FullName)},</p><p>Your {role.DisplayName} account has been created successfully.</p>"));
@@ -139,7 +147,10 @@ public class AuthService(
             throw new AppException("Invalid refresh token.", 401);
         }
         if (!stored.IsActive || !stored.User.IsActive)
+        {
+            logger.LogInformation("Refresh rejected for user {UserId}: token expired or user inactive", stored.UserId);
             throw new AppException("Refresh token expired. Please log in again.", 401);
+        }
 
         stored.RevokedUtc = DateTime.UtcNow;
         var response = await IssueTokensAsync(stored.User, ct, saveChanges: false);
@@ -163,13 +174,17 @@ public class AuthService(
                 stored.RevokedUtc ??= DateTime.UtcNow;
         }
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Logout (allSessions={AllSessions}) for user {UserId}", allSessions, currentUser.UserId);
     }
 
     public async Task ChangePasswordAsync(ChangePasswordRequest req, CancellationToken ct = default)
     {
         var user = await db.Users.FirstAsync(u => u.Id == RequireUserId(), ct);
         if (!hasher.Verify(req.CurrentPassword, user.PasswordHash))
+        {
+            logger.LogWarning("Password change failed for user {UserId}: wrong current password", user.Id);
             throw new ValidationException(nameof(req.CurrentPassword), "Current password is incorrect.");
+        }
         if (req.CurrentPassword == req.NewPassword)
             throw new ValidationException(nameof(req.NewPassword), "New password must differ from the current password.");
         var errors = PasswordPolicy.Validate(req.NewPassword);
@@ -180,13 +195,18 @@ public class AuthService(
         user.PasswordChangedAt = DateTime.UtcNow;
         await RevokeAllAsync(user, ct);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Password changed for user {UserId}", user.Id);
     }
 
     public async Task ForgotPasswordAsync(string emailAddress, CancellationToken ct = default)
     {
         var normalized = emailAddress.Trim().ToLowerInvariant();
         var user = await db.Users.FirstOrDefaultAsync(u => u.Email == normalized && u.IsActive, ct);
-        if (user == null) return; // do not reveal whether the e-mail exists
+        if (user == null)
+        {
+            logger.LogInformation("Password reset requested for unregistered or inactive email");
+            return; // do not reveal whether the e-mail exists
+        }
 
         var token = tokens.CreateRandomToken(32);
         user.PasswordResetTokenHash = tokens.Hash(token);
@@ -196,6 +216,7 @@ public class AuthService(
         var baseUrl = config["App:FrontendBaseUrl"]?.TrimEnd('/') ?? "http://localhost:4200";
         var link = $"{baseUrl}/reset-password?email={Uri.EscapeDataString(user.Email)}&token={Uri.EscapeDataString(token)}";
         email.Enqueue(user.Email, "Password reset request", EmailTemplates.PasswordReset(user.FullName, link));
+        logger.LogInformation("Password reset email queued for user {UserId}", user.Id);
     }
 
     public async Task ResetPasswordAsync(ResetPasswordRequest req, CancellationToken ct = default)
@@ -204,7 +225,10 @@ public class AuthService(
         var user = await db.Users.FirstOrDefaultAsync(u => u.Email == normalized, ct);
         if (user?.PasswordResetTokenHash == null || user.PasswordResetExpiresUtc < DateTime.UtcNow ||
             !string.Equals(user.PasswordResetTokenHash, tokens.Hash(req.Token), StringComparison.Ordinal))
+        {
+            logger.LogWarning("Password reset failed: invalid or expired token");
             throw new AppException("The password reset link is invalid or has expired.");
+        }
 
         var errors = PasswordPolicy.Validate(req.NewPassword);
         if (errors.Count > 0) throw new ValidationException(nameof(req.NewPassword), [.. errors]);
@@ -218,6 +242,7 @@ public class AuthService(
         user.PasswordChangedAt = DateTime.UtcNow;
         await RevokeAllAsync(user, ct);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Password reset completed for user {UserId}", user.Id);
     }
 
     public async Task<UserInfo> GetProfileAsync(CancellationToken ct = default)

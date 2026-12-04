@@ -67,9 +67,14 @@ public class FileStorageService(IOptions<FileStorageSettings> options, IWebHostE
         if (file == null || file.Length == 0)
             throw new ValidationException("file", "A non-empty file is required.");
 
+        // Only the extension is logged below – the original file name is user-controlled and may contain personal data
         var ext = Path.GetExtension(file.FileName);
         if (!Allowed.TryGetValue(ext, out var rule) || rule.Cat != category)
+        {
+            logger.LogWarning("Upload rejected: extension '{Extension}' is not allowed for {Category} uploads (folder {Folder}, {SizeKb:N0} KB)",
+                ext, category, folder, file.Length / 1024.0);
             throw new ValidationException("file", $"File type '{ext}' is not allowed for {category.ToString().ToLower()} uploads.");
+        }
 
         var max = category switch
         {
@@ -78,13 +83,22 @@ public class FileStorageService(IOptions<FileStorageSettings> options, IWebHostE
             _ => _s.MaxDocumentBytes
         };
         if (file.Length > max)
+        {
+            logger.LogWarning("Upload rejected: {SizeMb:N1} MB exceeds the {MaxMb} MB limit for {Category} uploads (folder {Folder})",
+                file.Length / 1048576.0, max / 1024 / 1024, category, folder);
             throw new ValidationException("file", $"File exceeds the maximum size of {max / 1024 / 1024} MB.");
+        }
 
         await using var input = file.OpenReadStream();
         var header = new byte[16];
         var read = await input.ReadAtLeastAsync(header, header.Length, throwOnEndOfStream: false, ct);
         if (!SignatureMatches(ext, rule.Signatures, header.AsSpan(0, read)))
+        {
+            // Strongest "someone is probing the upload endpoint" signal: the content does not match the claimed type
+            logger.LogWarning("Upload rejected: content does not match extension '{Extension}' (folder {Folder}, {SizeKb:N0} KB)",
+                ext, folder, file.Length / 1024.0);
             throw new ValidationException("file", "File content does not match its extension.");
+        }
         input.Position = 0;
 
         var safeFolder = SanitizeFolder(folder);
@@ -103,7 +117,13 @@ public class FileStorageService(IOptions<FileStorageSettings> options, IWebHostE
             using var ms = new MemoryStream();
             await input.CopyToAsync(ms, ct);
             ms.Position = 0;
-            using var bitmap = SKBitmap.Decode(ms) ?? throw new ValidationException("file", "The image could not be decoded.");
+            var decoded = SKBitmap.Decode(ms);
+            if (decoded == null)
+            {
+                logger.LogWarning("Upload rejected: image with extension '{Extension}' could not be decoded (folder {Folder})", ext, folder);
+                throw new ValidationException("file", "The image could not be decoded.");
+            }
+            using var bitmap = decoded;
             var format = ext.Equals(".png", StringComparison.OrdinalIgnoreCase) || ext.Equals(".gif", StringComparison.OrdinalIgnoreCase)
                 ? SKEncodedImageFormat.Png : ext.Equals(".webp", StringComparison.OrdinalIgnoreCase) ? SKEncodedImageFormat.Webp : SKEncodedImageFormat.Jpeg;
             if (format == SKEncodedImageFormat.Png && !ext.Equals(".png", StringComparison.OrdinalIgnoreCase))
@@ -125,6 +145,10 @@ public class FileStorageService(IOptions<FileStorageSettings> options, IWebHostE
                     await WriteImageAsync(thumb, SKEncodedImageFormat.Jpeg, Path.Combine(dir, thumbName), ct);
                     thumbUrl = ToUrl(root, Path.Combine(dir, thumbName), isPrivate);
                 }
+                else
+                {
+                    logger.LogWarning("Thumbnail could not be created for uploaded image {FileName}", fileName);
+                }
             }
         }
         else
@@ -134,6 +158,8 @@ public class FileStorageService(IOptions<FileStorageSettings> options, IWebHostE
         }
 
         var info = new FileInfo(fullPath);
+        logger.LogInformation("File saved: {Category} in {Folder} ({SizeKb:N0} KB, private: {IsPrivate}, thumbnail: {HasThumbnail}) as {FileName}",
+            category, safeFolder, info.Length / 1024.0, isPrivate, thumbUrl != null, fileName);
         return new StoredFile(ToUrl(root, fullPath, isPrivate), thumbUrl, Path.GetFileName(file.FileName), rule.Mime, info.Length);
     }
 
@@ -143,7 +169,11 @@ public class FileStorageService(IOptions<FileStorageSettings> options, IWebHostE
         if (path == null) return;
         try
         {
-            if (File.Exists(path)) File.Delete(path);
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+                logger.LogInformation("File deleted: {FileName}", Path.GetFileName(path));
+            }
         }
         catch (IOException ex)
         {
@@ -168,7 +198,11 @@ public class FileStorageService(IOptions<FileStorageSettings> options, IWebHostE
         else return null;
 
         var full = Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
-        return full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ? full : null;
+        if (full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return full;
+
+        // A stored URL resolving outside the storage root means a tampered value or a path-traversal attempt
+        logger.LogWarning("Blocked file path that resolves outside the storage root: {Url}", url);
+        return null;
     }
 
     private static async Task WriteImageAsync(SKBitmap bitmap, SKEncodedImageFormat format, string path, CancellationToken ct)
@@ -196,10 +230,13 @@ public class FileStorageService(IOptions<FileStorageSettings> options, IWebHostE
         return string.IsNullOrEmpty(clean) ? "misc" : clean.ToLowerInvariant();
     }
 
-    private static void EnsureInside(string root, string fullPath)
+    private void EnsureInside(string root, string fullPath)
     {
         if (!Path.GetFullPath(fullPath).StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        {
+            logger.LogWarning("Upload blocked: target path resolves outside the storage root");
             throw new AppException("Invalid upload path.");
+        }
     }
 
     /// <summary>Public files map to "/uploads/..."; private files to "private:/..." (served only via authorised endpoints).</summary>

@@ -28,7 +28,12 @@ public interface IUserService
     Task<PagedResult<AuditLogDto>> GetAuditLogsAsync(AuditQuery q, CancellationToken ct = default);
 }
 
-public class UserService(TourismDbContext db, IPasswordHasher hasher, ICurrentUser currentUser, IMemoryCache cache) : IUserService
+public class UserService(
+    TourismDbContext db,
+    IPasswordHasher hasher,
+    ICurrentUser currentUser,
+    IMemoryCache cache,
+    ILogger<UserService> logger) : IUserService
 {
     public async Task<PagedResult<UserListItem>> ListAsync(UserQuery q, CancellationToken ct = default)
     {
@@ -82,6 +87,7 @@ public class UserService(TourismDbContext db, IPasswordHasher hasher, ICurrentUs
         };
         db.Users.Add(user);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("User {NewUserId} created with role {Role} by admin user {AdminUserId}", user.Id, role.Name, currentUser.UserId);
         return await GetAsync(user.Id, ct);
     }
 
@@ -97,6 +103,7 @@ public class UserService(TourismDbContext db, IPasswordHasher hasher, ICurrentUs
         if (id == currentUser.UserId && (!req.IsActive || role.Id != user.RoleId))
             throw new AppException("You cannot deactivate yourself or change your own role.");
 
+        var previousRole = user.Role.Name;
         var invalidateSessions = role.Id != user.RoleId || (user.IsActive && !req.IsActive);
         user.FullName = req.FullName.Trim();
         user.Email = email;
@@ -105,6 +112,8 @@ public class UserService(TourismDbContext db, IPasswordHasher hasher, ICurrentUs
         user.IsActive = req.IsActive;
         if (invalidateSessions) InvalidateSessions(user);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("User {UserId} updated by admin user {AdminUserId} (role {PreviousRole} -> {Role}, active: {IsActive}, sessions invalidated: {Invalidated})",
+            id, currentUser.UserId, previousRole, role.Name, req.IsActive, invalidateSessions);
         return await GetAsync(id, ct);
     }
 
@@ -116,6 +125,7 @@ public class UserService(TourismDbContext db, IPasswordHasher hasher, ICurrentUs
         user.IsActive = active;
         if (!active) InvalidateSessions(user);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("User {UserId} {State} by admin user {AdminUserId}", id, active ? "activated" : "deactivated", currentUser.UserId);
     }
 
     public async Task ResetPasswordAsync(int id, AdminResetPasswordRequest req, CancellationToken ct = default)
@@ -131,6 +141,7 @@ public class UserService(TourismDbContext db, IPasswordHasher hasher, ICurrentUs
         user.LockoutEndUtc = null;
         InvalidateSessions(user);
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Password of user {UserId} reset by admin user {AdminUserId}; all sessions revoked", id, currentUser.UserId);
     }
 
     public async Task UnlockAsync(int id, CancellationToken ct = default)
@@ -139,6 +150,7 @@ public class UserService(TourismDbContext db, IPasswordHasher hasher, ICurrentUs
         user.LockoutEndUtc = null;
         user.FailedLoginAttempts = 0;
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("User {UserId} unlocked by admin user {AdminUserId}", id, currentUser.UserId);
     }
 
     public async Task DeleteAsync(int id, CancellationToken ct = default)
@@ -153,6 +165,7 @@ public class UserService(TourismDbContext db, IPasswordHasher hasher, ICurrentUs
         InvalidateSessions(user);
         db.Users.Remove(user); // soft delete via DbContext
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("User {UserId} (role {Role}) deleted by admin user {AdminUserId}", id, user.Role.Name, currentUser.UserId);
     }
 
     public async Task<IReadOnlyList<RoleDto>> GetRolesAsync(CancellationToken ct = default)
@@ -160,7 +173,11 @@ public class UserService(TourismDbContext db, IPasswordHasher hasher, ICurrentUs
         var roles = await db.Roles.AsNoTracking()
             .Select(r => new
             {
-                r.Id, r.Name, r.DisplayName, r.Description, r.IsSystem,
+                r.Id,
+                r.Name,
+                r.DisplayName,
+                r.Description,
+                r.IsSystem,
                 UserCount = r.Users.Count(u => !u.IsDeleted),
                 Permissions = r.RolePermissions.Select(rp => rp.Permission.Code).ToList()
             })
@@ -192,6 +209,8 @@ public class UserService(TourismDbContext db, IPasswordHasher hasher, ICurrentUs
         foreach (var u in users) InvalidateSessions(u);
 
         await db.SaveChangesAsync(ct);
+        logger.LogInformation("Permissions of role {Role} replaced by admin user {AdminUserId}: {PermissionCount} permission(s), {UserCount} user session(s) invalidated",
+            role.Name, currentUser.UserId, perms.Count, users.Count);
         return (await GetRolesAsync(ct)).First(r => r.Id == roleId);
     }
 
@@ -228,7 +247,10 @@ public class UserService(TourismDbContext db, IPasswordHasher hasher, ICurrentUs
         var role = await db.Roles.FirstOrDefaultAsync(r => r.Name == roleName, ct)
                    ?? throw new ValidationException("Role", $"Unknown role '{roleName}'. Valid roles: {string.Join(", ", Roles.All)}");
         if (role.Name is Roles.SuperAdmin or Roles.MunicipalityAdmin && !currentUser.IsInRole(Roles.SuperAdmin))
+        {
+            logger.LogWarning("User {UserId} tried to assign administrator role {Role} without being a Super Administrator", currentUser.UserId, role.Name);
             throw new ForbiddenException("Only a Super Administrator can assign administrator roles.");
+        }
         return role;
     }
 
@@ -236,7 +258,10 @@ public class UserService(TourismDbContext db, IPasswordHasher hasher, ICurrentUs
     {
         if (target.Role.Name is Roles.SuperAdmin or Roles.MunicipalityAdmin &&
             !currentUser.IsInRole(Roles.SuperAdmin) && target.Id != currentUser.UserId)
+        {
+            logger.LogWarning("User {UserId} tried to manage administrator account {TargetUserId} without being a Super Administrator", currentUser.UserId, target.Id);
             throw new ForbiddenException("Only a Super Administrator can manage administrator accounts.");
+        }
     }
 
     private void InvalidateSessions(User user)
