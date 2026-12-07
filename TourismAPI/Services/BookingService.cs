@@ -370,12 +370,17 @@ public class BookingService(
         logger.LogWarning("User {UserId} tried to view booking {BookingId} without permission", currentUser.UserId, b.Id);
         throw new NotFoundException("Booking", b.Id);
     }
-
     private void NotifyGuest(Booking b)
     {
         if (b.TouristUserId is int touristId)
-            notifications.Notify(touristId, $"Booking {b.BookingStatus}", $"Your booking {b.BookingNumber} is now {b.BookingStatus}.",
-                NotificationType.Booking, $"/bookings/{b.BookingNumber}");
+        {
+            notifications.Notify(
+                touristId,
+                $"Booking {b.BookingStatus}",
+                $"Your booking {b.BookingNumber} is now {b.BookingStatus}.",
+                NotificationType.Booking,
+                "/booking-status");
+        }
     }
 
     private static bool CryptoEquals(string a, string b) =>
