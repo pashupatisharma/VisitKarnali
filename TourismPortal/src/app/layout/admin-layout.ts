@@ -295,12 +295,26 @@ export class AdminLayout implements OnInit {
   }
 
   openNotification(n: NotificationDto) {
-    if (!n.isRead) this.api.post(`/api/notifications/${n.id}/read`).subscribe(() => this.unread.update(u => Math.max(0, u - 1)));
+    if (!n.isRead) {
+      this.api.post(`/api/notifications/${n.id}/read`)
+        .subscribe(() => this.unread.update(u => Math.max(0, u - 1)));
+    }
+  
     this.showNotifications.set(false);
+  
     if (n.link) {
-      // Owner links use /owner, staff links use /admin
-      const link = this.auth.isOwner() ? n.link.replace(/^\/admin/, '/owner') : n.link.replace(/^\/owner/, '/admin');
-      this.router.navigateByUrl(link).catch(() => {});
+      let link = n.link;
+  
+      if (this.auth.isOwner()) {
+        link = link.replace(/^\/admin/, '/owner');
+      } else {
+        // SuperAdmin and other staff should open admin pages
+        link = link.replace(/^\/owner/, '/admin');
+      }
+  
+      this.router.navigateByUrl(link).catch(() => {
+        console.warn('Notification destination not found:', link);
+      });
     }
   }
 

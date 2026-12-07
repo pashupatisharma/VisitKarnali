@@ -73,7 +73,11 @@ export const routes: Routes = [
       { path: 'homestays', data: { permissions: ['homestays.manage', 'homestays.approve'] }, loadComponent: () => admHs().then(m => m.HomestaysAdminPage) },
       { path: 'homestays/new', data: { permissions: ['homestays.manage'] }, loadComponent: () => admHs().then(m => m.HomestayFormPage) },
       { path: 'homestays/:id', data: { permissions: ['homestays.manage', 'homestays.approve'] }, loadComponent: () => admHs().then(m => m.HomestayFormPage) },
-      { path: 'bookings', data: { permissions: ['bookings.manage'] }, loadComponent: () => admHs().then(m => m.BookingsAdminPage) },
+      {
+        path: 'bookings',
+        data: { permissions: ['bookings.manage'], allowSuperAdmin: true },
+        loadComponent: () => admHs().then(m => m.BookingsAdminPage)
+      },
       { path: 'reviews', data: { permissions: ['reviews.moderate'] }, loadComponent: () => admHs().then(m => m.ReviewsAdminPage) },
       { path: 'events', data: { permissions: ['events.manage'] }, loadComponent: () => admContent().then(m => m.EventsAdminPage) },
       { path: 'events/new', data: { permissions: ['events.manage'] }, loadComponent: () => admContent().then(m => m.EventFormPage) },

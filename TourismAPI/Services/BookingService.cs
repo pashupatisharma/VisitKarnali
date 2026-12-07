@@ -99,10 +99,25 @@ public class BookingService(
         };
         db.Bookings.Add(booking);
 
+        // Notify homestay owner
         if (room.Homestay.OwnerUserId is int ownerId)
-            notifications.Notify(ownerId, "New booking request",
+        {
+            notifications.Notify(
+                ownerId,
+                "New booking request",
                 $"{booking.GuestName} requested {room.RoomName} from {booking.CheckIn:yyyy-MM-dd} to {booking.CheckOut:yyyy-MM-dd}.",
-                NotificationType.Booking, "/owner/bookings");
+                NotificationType.Booking,
+                "/owner/bookings");
+        }
+
+        // Notify SuperAdmin and users with ManageBookings permission
+        await notifications.NotifyPermissionHoldersAsync(
+            Permissions.ManageBookings,
+            "New booking request",
+            $"{booking.GuestName} requested {room.RoomName} at {room.Homestay.PropertyName}.",
+            NotificationType.Booking,
+            "/admin/bookings",
+            ct);
         await db.SaveChangesAsync(ct);
         logger.LogInformation(
             "Booking {BookingNumber} (id {BookingId}) created for room {RoomId} at homestay {HomestayId}, {CheckIn} to {CheckOut}, {Nights} night(s), total {TotalAmount}",
@@ -191,8 +206,21 @@ public class BookingService(
         b.OwnerRemarks = req.Remarks;
         b.AlternativeSuggestion = req.AlternativeSuggestion;
         b.RespondedAt = DateTime.UtcNow;
+        // Notify tourists about booking decisions
+        foreach (var x in autoRejected.Prepend(b))
+        {
+            NotifyGuest(x);
 
-        foreach (var x in autoRejected.Prepend(b)) NotifyGuest(x);
+            // Notify SuperAdmin and users with ManageBookings permission
+            await notifications.NotifyPermissionHoldersAsync(
+                Permissions.ManageBookings,
+                $"Booking {x.BookingStatus}",
+                $"Booking {x.BookingNumber} at {x.Homestay.PropertyName} has been {x.BookingStatus}.",
+                NotificationType.Booking,
+                "/admin/bookings",
+                ct);
+        }
+
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         logger.LogInformation("Booking {BookingNumber} {Decision} by user {UserId}; {AutoRejectedCount} overlapping request(s) auto-rejected",
@@ -234,8 +262,27 @@ public class BookingService(
         b.CancellationReason = req.Reason;
 
         if (isGuest && b.Homestay.OwnerUserId is int ownerId)
-            notifications.Notify(ownerId, "Booking cancelled", $"{b.GuestName} cancelled booking {b.BookingNumber}.", NotificationType.Booking, "/owner/bookings");
-        else NotifyGuest(b);
+        {
+            notifications.Notify(
+                ownerId,
+                "Booking cancelled",
+                $"{b.GuestName} cancelled booking {b.BookingNumber}.",
+                NotificationType.Booking,
+                "/owner/bookings");
+        }
+        else
+        {
+            NotifyGuest(b);
+        }
+
+        // Notify SuperAdmin and users with ManageBookings permission
+        await notifications.NotifyPermissionHoldersAsync(
+            Permissions.ManageBookings,
+            "Booking cancelled",
+            $"Booking {b.BookingNumber} at {b.Homestay.PropertyName} was cancelled.",
+            NotificationType.Booking,
+            "/admin/bookings",
+            ct);
         await db.SaveChangesAsync(ct);
         logger.LogInformation("Booking {BookingNumber} cancelled by {CancelledBy} (user {UserId})",
             b.BookingNumber, isGuest ? "guest" : "owner/staff", currentUser.UserId);
